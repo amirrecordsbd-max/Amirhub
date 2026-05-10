@@ -3,7 +3,7 @@
 Fast batch converter for SVG files with:
 
 - Faster batch processing workflow
-- Dimension lock/unlock toggle
+- Dimension lock/unlock button
 - Retro pixel mode (nearest-neighbor)
 - Single-file download buttons
 - ZIP download button for all converted JPG files

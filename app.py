@@ -2,31 +2,42 @@ import io
 import zipfile
 from pathlib import Path
 
-import streamlit as st
-from PIL import Image
 import cairosvg
-
+from PIL import Image
+import streamlit as st
 
 st.set_page_config(page_title="SVG → JPG Batch Converter", page_icon="🖼️", layout="wide")
 st.title("SVG to JPG Batch Converter")
 st.caption("Fast batch conversion with retro pixel scaling, dimension lock/unlock, and ZIP download.")
 
 
-def svg_to_jpg_bytes(svg_bytes: bytes, width: int | None, height: int | None, quality: int, retro_pixel: bool) -> bytes:
+def render_svg_to_image(svg_bytes: bytes, width: int | None, height: int | None) -> Image.Image:
+    """Render SVG bytes to a PIL image with optional target dimensions."""
     png_bytes = cairosvg.svg2png(
         bytestring=svg_bytes,
         output_width=width,
         output_height=height,
     )
-    img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+    return Image.open(io.BytesIO(png_bytes)).convert("RGB")
 
-    if retro_pixel:
-        # Preserve hard pixel edges for retro art by avoiding smoothing.
-        img = img.resize(img.size, resample=Image.Resampling.NEAREST)
 
+def to_jpg_bytes(image: Image.Image, quality: int) -> bytes:
     out = io.BytesIO()
-    img.save(out, format="JPEG", quality=quality, optimize=True)
+    image.save(out, format="JPEG", quality=quality, optimize=True)
     return out.getvalue()
+
+
+@st.cache_data(show_spinner=False)
+def convert_svg(svg_bytes: bytes, width: int | None, height: int | None, quality: int, retro_pixel: bool) -> tuple[bytes, tuple[int, int]]:
+    """Cached conversion for faster repeated runs with unchanged settings/files."""
+    img = render_svg_to_image(svg_bytes, width, height)
+
+    if retro_pixel and (width is not None or height is not None):
+        # Ensure hard pixel edges when custom sizing is requested.
+        target_w, target_h = img.size
+        img = img.resize((target_w, target_h), resample=Image.Resampling.NEAREST)
+
+    return to_jpg_bytes(img, quality), img.size
 
 
 with st.sidebar:
@@ -41,54 +52,40 @@ with st.sidebar:
         custom_width = st.number_input("Width (px)", min_value=1, max_value=16384, value=512, step=1)
         custom_height = st.number_input("Height (px)", min_value=1, max_value=16384, value=512, step=1)
 
-uploaded = st.file_uploader(
-    "Upload SVG files",
-    type=["svg"],
-    accept_multiple_files=True,
-)
+uploaded = st.file_uploader("Upload SVG files", type=["svg"], accept_multiple_files=True)
 
 if uploaded:
     st.success(f"Loaded {len(uploaded)} SVG file(s).")
 
     if st.button("⚡ Convert Batch", type="primary"):
         results: list[tuple[str, bytes, tuple[int, int]]] = []
-
         progress = st.progress(0.0, text="Converting...")
+
+        target_w = None if lock_dimensions else int(custom_width)
+        target_h = None if lock_dimensions else int(custom_height)
+
         for idx, file in enumerate(uploaded):
             svg_data = file.read()
-
-            # Probe original dimensions first.
-            probe_png = cairosvg.svg2png(bytestring=svg_data)
-            probe_img = Image.open(io.BytesIO(probe_png))
-            original_size = probe_img.size
-
-            target_w = None if lock_dimensions else int(custom_width)
-            target_h = None if lock_dimensions else int(custom_height)
-
-            jpg_bytes = svg_to_jpg_bytes(
-                svg_data,
-                target_w,
-                target_h,
+            jpg_bytes, out_size = convert_svg(
+                svg_bytes=svg_data,
+                width=target_w,
+                height=target_h,
                 quality=quality,
                 retro_pixel=retro_pixel,
             )
 
-            stem = Path(file.name).stem
-            out_name = f"{stem}.jpg"
-            out_size = original_size if lock_dimensions else (int(custom_width), int(custom_height))
+            out_name = f"{Path(file.name).stem}.jpg"
             results.append((out_name, jpg_bytes, out_size))
-
             progress.progress((idx + 1) / len(uploaded), text=f"Converted {idx + 1}/{len(uploaded)}")
 
         progress.empty()
         st.success(f"Done. Converted {len(results)} file(s).")
 
-        # Per-file downloads.
         st.subheader("Download JPG files")
         cols = st.columns(3)
         for i, (name, data, size) in enumerate(results):
             with cols[i % 3]:
-                st.write(f"**{name}**  ")
+                st.write(f"**{name}**")
                 st.caption(f"Size: {size[0]}×{size[1]} px")
                 st.download_button(
                     label=f"Download {name}",
@@ -98,7 +95,6 @@ if uploaded:
                     key=f"dl_{name}_{i}",
                 )
 
-        # ZIP download button.
         zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             for name, data, _ in results:
